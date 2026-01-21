@@ -1,0 +1,2 @@
+extension = ".swift"
+naming_convention = "PascalCase"
