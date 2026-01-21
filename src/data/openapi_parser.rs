@@ -112,9 +112,9 @@ impl OpenApiParser {
     /// Finds and adds schemas that are referenced via $ref but not defined in the current spec
     /// This is done recursively to handle nested references
     fn add_referenced_schemas(&self, _spec: &OpenAPI, schemas: &mut Vec<Schema>) {
-        let mut seen_names: std::collections::HashSet<String> = 
+        let mut seen_names: std::collections::HashSet<String> =
             schemas.iter().map(|s| s.name.clone()).collect();
-        
+
         // Collect all references from already-parsed schemas
         let mut pending_refs: Vec<String> = Vec::new();
         for schema in schemas.iter() {
@@ -126,88 +126,32 @@ impl OpenApiParser {
                 }
             }
         }
-        
+
         // Process pending refs recursively
         while let Some(ref_name) = pending_refs.pop() {
             let pascal_name = NameConverter::to_pascal_case(&ref_name);
-            
+
             if seen_names.contains(&pascal_name) {
                 continue;
             }
-            
+
             // Try to resolve from cache and generate
             if let Some(resolved_schema) = self.schema_cache.get(&ref_name) {
                 if let Some(schema) = self.parse_openapi_schema(&ref_name, resolved_schema) {
                     seen_names.insert(schema.name.clone());
-                    
+
                     // Check for more nested references in this schema
                     for prop in &schema.properties {
                         let type_name = &prop.type_mapping.base_type;
-                        if !seen_names.contains(type_name) && self.schema_cache.contains_key(type_name) {
+                        if !seen_names.contains(type_name)
+                            && self.schema_cache.contains_key(type_name)
+                        {
                             pending_refs.push(type_name.clone());
                         }
                     }
-                    
+
                     schemas.push(schema);
                 }
-            }
-        }
-    }
-
-    /// Collects all external $ref paths from a spec (those pointing to other files)
-    fn collect_external_refs(&self, spec: &OpenAPI) -> Vec<String> {
-        let mut refs = Vec::new();
-        
-        if let Some(components) = &spec.components {
-            for (_name, schema_ref) in &components.schemas {
-                self.collect_refs_from_schema_ref(schema_ref, &mut refs);
-            }
-        }
-        
-        refs
-    }
-
-    fn collect_refs_from_schema_ref(&self, schema_ref: &ReferenceOr<openapiv3::Schema>, refs: &mut Vec<String>) {
-        match schema_ref {
-            ReferenceOr::Reference { reference } => {
-                // Only collect external refs (those with ./ or ../ or filename)
-                if reference.contains("./") || reference.contains("../") || 
-                   (reference.contains(".yaml") || reference.contains(".yml") || reference.contains(".json")) {
-                    refs.push(reference.clone());
-                }
-            }
-            ReferenceOr::Item(schema) => {
-                self.collect_refs_from_schema(schema, refs);
-            }
-        }
-    }
-
-    fn collect_refs_from_schema(&self, schema: &openapiv3::Schema, refs: &mut Vec<String>) {
-        match &schema.schema_kind {
-            SchemaKind::Type(Type::Object(obj)) => {
-                for (_prop_name, prop_ref) in &obj.properties {
-                    self.collect_refs_from_boxed_schema_ref(prop_ref, refs);
-                }
-            }
-            SchemaKind::Type(Type::Array(arr)) => {
-                if let Some(items) = &arr.items {
-                    self.collect_refs_from_boxed_schema_ref(items, refs);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn collect_refs_from_boxed_schema_ref(&self, schema_ref: &ReferenceOr<Box<openapiv3::Schema>>, refs: &mut Vec<String>) {
-        match schema_ref {
-            ReferenceOr::Reference { reference } => {
-                if reference.contains("./") || reference.contains("../") || 
-                   (reference.contains(".yaml") || reference.contains(".yml") || reference.contains(".json")) {
-                    refs.push(reference.clone());
-                }
-            }
-            ReferenceOr::Item(schema) => {
-                self.collect_refs_from_schema(schema, refs);
             }
         }
     }
@@ -310,25 +254,25 @@ impl SpecReader for OpenApiParser {
     fn read_spec(&self, path: &Path) -> Result<SpecResult, SpecReaderError> {
         // Build cache from sibling files to resolve external $ref
         let mut parser = OpenApiParser::new();
-        
+
         if let Some(parent_dir) = path.parent() {
             // Build cache from all files in the same directory
             let _ = parser.build_schema_cache(parent_dir);
         }
-        
+
         let spec = parser.parse_openapi_file(path)?;
         let mut schemas = parser.parse_schemas_from_spec(&spec);
-        
+
         // Also include referenced schemas from other files (like shared.yaml)
         // that are used but not defined in this file
         parser.add_referenced_schemas(&spec, &mut schemas);
-        
+
         // Extract spec info
         let info = SpecInfo {
             title: spec.info.title.clone(),
             version: spec.info.version.clone(),
         };
-        
+
         Ok(SpecResult { schemas, info })
     }
 
@@ -361,7 +305,7 @@ impl SpecReader for OpenApiParser {
                                 combined_info.title = spec.info.title.clone();
                                 combined_info.version = spec.info.version.clone();
                             }
-                            
+
                             for schema in parser.parse_schemas_from_spec(&spec) {
                                 // Avoid duplicates (shared schemas may appear in multiple files)
                                 if seen_names.insert(schema.name.clone()) {
@@ -375,6 +319,9 @@ impl SpecReader for OpenApiParser {
             }
         }
 
-        Ok(SpecResult { schemas: all_schemas, info: combined_info })
+        Ok(SpecResult {
+            schemas: all_schemas,
+            info: combined_info,
+        })
     }
 }
