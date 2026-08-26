@@ -197,6 +197,17 @@ impl OpenApiParser {
 
                 Some(schema.with_properties(properties))
             }
+            SchemaKind::AllOf { .. } => {
+                let mut schema = Schema::new_object(pascal_name, name.to_string());
+                if let Some(desc) = description {
+                    schema = schema.with_description(desc);
+                }
+
+                let mut properties = Vec::new();
+                self.collect_allof_properties(openapi_schema, &mut properties);
+
+                Some(schema.with_properties(properties))
+            }
             SchemaKind::Type(Type::String(string_type)) => {
                 if !string_type.enumeration.is_empty() {
                     let values: Vec<String> = string_type
@@ -214,6 +225,31 @@ impl OpenApiParser {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// Recursively flattens an object schema's properties into `out`, descending into
+    /// `allOf` members (both inline and `$ref`) so composed schemas merge into one
+    /// property list instead of being dropped.
+    fn collect_allof_properties(&self, schema: &openapiv3::Schema, out: &mut Vec<Property>) {
+        match &schema.schema_kind {
+            SchemaKind::Type(Type::Object(obj)) => {
+                for (prop_name, prop_schema) in &obj.properties {
+                    out.push(self.parse_property(prop_name, prop_schema, &obj.required));
+                }
+            }
+            SchemaKind::AllOf { all_of } => {
+                for member in all_of {
+                    let resolved = match member {
+                        ReferenceOr::Item(member_schema) => Some(member_schema),
+                        ReferenceOr::Reference { reference } => self.resolve_ref(reference),
+                    };
+                    if let Some(member_schema) = resolved {
+                        self.collect_allof_properties(member_schema, out);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -323,5 +359,66 @@ impl SpecReader for OpenApiParser {
             schemas: all_schemas,
             info: combined_info,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_spec(yaml: &str) -> Vec<Schema> {
+        let spec: OpenAPI = serde_yaml::from_str(yaml).unwrap();
+        let mut parser = OpenApiParser::new();
+        parser.cache_schemas_from_spec(&spec, "test.yaml");
+        parser.parse_schemas_from_spec(&spec)
+    }
+
+    #[test]
+    fn test_allof_flattens_properties_from_referenced_and_inline_schemas() {
+        let yaml = r#"
+openapi: 3.0.0
+info:
+  title: Test
+  version: "1.0"
+paths: {}
+components:
+  schemas:
+    Base:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+    Extended:
+      allOf:
+        - $ref: '#/components/schemas/Base'
+        - type: object
+          required: [name]
+          properties:
+            name:
+              type: string
+            nickname:
+              type: string
+"#;
+        let schemas = parse_spec(yaml);
+        let extended = schemas
+            .iter()
+            .find(|s| s.name == "Extended")
+            .expect("Extended schema (defined via allOf) should not be dropped");
+
+        let names: Vec<&str> = extended.properties.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"id"), "should inherit id from $ref'd Base via allOf");
+        assert!(names.contains(&"name"), "should include inline allOf member properties");
+        assert!(names.contains(&"nickname"));
+
+        let id_prop = extended.properties.iter().find(|p| p.name == "id").unwrap();
+        assert!(!id_prop.is_optional, "id is required on Base");
+
+        let nickname_prop = extended
+            .properties
+            .iter()
+            .find(|p| p.name == "nickname")
+            .unwrap();
+        assert!(nickname_prop.is_optional, "nickname is not in the required list");
     }
 }
